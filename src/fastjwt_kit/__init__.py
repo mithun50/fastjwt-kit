@@ -1,11 +1,27 @@
 """fastjwt-kit: a small, opinionated wrapper around PyJWT.
 
-Usage:
+Provides four functions and four exception classes. Import everything you
+need directly from ``fastjwt_kit``::
 
-    from fastjwt_kit import create_access_token, verify_token, TokenExpiredError
+    from fastjwt_kit import (
+        create_token,
+        create_access_token,
+        create_refresh_token,
+        verify_token,
+        TokenError,
+        TokenExpiredError,
+        InvalidTokenError,
+        InvalidClaimsError,
+    )
 
     token = create_access_token(subject="user-123", secret="change-me")
-    claims = verify_token(token, secret="change-me")
+
+    try:
+        claims = verify_token(token, secret="change-me")
+    except TokenExpiredError:
+        ...  # token has expired
+    except InvalidTokenError:
+        ...  # malformed or tampered
 """
 from .exceptions import (
     InvalidClaimsError,

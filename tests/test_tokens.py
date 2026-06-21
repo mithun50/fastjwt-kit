@@ -16,6 +16,14 @@ from fastjwt_kit import (
 SECRET = "test-secret"
 
 
+@pytest.fixture(scope="module")
+def rsa_key_pair():
+    cryptography = pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return private_key, private_key.public_key()
+
+
 def test_create_and_verify_round_trip():
     token = create_token("user-1", SECRET, expires_in=dt.timedelta(minutes=5))
     claims = verify_token(token, SECRET)
@@ -94,3 +102,31 @@ def test_extra_claims_are_embedded():
     )
     claims = verify_token(token, SECRET)
     assert claims["role"] == "admin"
+
+
+def test_token_without_iss_but_issuer_required_raises_invalid_claims_error():
+    token = create_token("user-1", SECRET, expires_in=dt.timedelta(minutes=5))
+    with pytest.raises(InvalidClaimsError):
+        verify_token(token, SECRET, issuer="expected-issuer")
+
+
+def test_algorithm_mismatch_raises_invalid_token_error():
+    token = create_token("user-1", SECRET, expires_in=dt.timedelta(minutes=5))
+    with pytest.raises(InvalidTokenError):
+        verify_token(token, SECRET, algorithm="RS256")
+
+
+def test_rs256_round_trip(rsa_key_pair):
+    private_key, public_key = rsa_key_pair
+    token = create_token("user-1", private_key, expires_in=dt.timedelta(minutes=5), algorithm="RS256")
+    claims = verify_token(token, public_key, algorithm="RS256")
+    assert claims["sub"] == "user-1"
+
+
+def test_rs256_wrong_public_key_raises_invalid_token_error(rsa_key_pair):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    private_key, _ = rsa_key_pair
+    other_public_key = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key()
+    token = create_token("user-1", private_key, expires_in=dt.timedelta(minutes=5), algorithm="RS256")
+    with pytest.raises(InvalidTokenError):
+        verify_token(token, other_public_key, algorithm="RS256")

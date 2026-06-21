@@ -1,7 +1,15 @@
 """Core JWT creation and verification utilities.
 
-Thin, opinionated wrapper around PyJWT that handles the boilerplate most
-projects rewrite by hand: expiry, claim validation, and friendly errors.
+Thin wrapper around PyJWT that handles the boilerplate most projects
+rewrite by hand: expiry defaults, issuer/audience validation, and typed
+exceptions that do not leak PyJWT internals.
+
+Typical usage::
+
+    from fastjwt_kit import create_access_token, verify_token
+
+    token = create_access_token(subject="user-123", secret="s3cr3t")
+    claims = verify_token(token, secret="s3cr3t")
 """
 from __future__ import annotations
 
@@ -38,13 +46,20 @@ def create_token(
     """Create a signed JWT.
 
     Args:
-        subject: The "sub" claim — usually a user ID.
-        secret: Signing secret (or private key for RS256/ES256).
-        expires_in: How long until the token expires.
-        algorithm: Signing algorithm, defaults to HS256.
-        issuer: Optional "iss" claim.
-        audience: Optional "aud" claim.
-        extra_claims: Any additional claims to embed (e.g. {"role": "admin"}).
+        subject: Value of the ``sub`` claim, typically a user ID or email.
+        secret: Signing secret for HS256, or a private key object/PEM bytes
+            for asymmetric algorithms such as RS256 or ES256.
+        expires_in: How long until the token expires. Always required; use
+            ``create_access_token`` or ``create_refresh_token`` for built-in
+            defaults.
+        algorithm: Signing algorithm. Defaults to ``"HS256"``. Must match
+            the ``algorithm`` passed to ``verify_token``.
+        issuer: Value of the ``iss`` claim. If omitted, the claim is not
+            included.
+        audience: Value of the ``aud`` claim. If omitted, the claim is not
+            included.
+        extra_claims: Additional key/value pairs to merge into the payload,
+            for example ``{"role": "admin", "org": "acme"}``.
 
     Returns:
         Encoded JWT string.
@@ -75,7 +90,25 @@ def create_access_token(
     audience: Optional[str] = None,
     extra_claims: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Create a short-lived access token. See create_token for arg details."""
+    """Create a short-lived access token.
+
+    Wraps ``create_token`` with a 15-minute default expiry and injects
+    ``{"type": "access"}`` into the payload so callers can distinguish
+    access tokens from refresh tokens after decoding.
+
+    Args:
+        subject: Value of the ``sub`` claim, typically a user ID.
+        secret: Signing secret or private key. See ``create_token``.
+        expires_in: Token lifetime. Defaults to 15 minutes.
+        algorithm: Signing algorithm. Defaults to ``"HS256"``.
+        issuer: Optional ``iss`` claim value.
+        audience: Optional ``aud`` claim value.
+        extra_claims: Additional payload claims. The ``type`` key is
+            reserved and will be overwritten.
+
+    Returns:
+        Encoded JWT string.
+    """
     claims = dict(extra_claims or {})
     claims["type"] = "access"
     return create_token(
@@ -99,7 +132,25 @@ def create_refresh_token(
     audience: Optional[str] = None,
     extra_claims: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Create a long-lived refresh token. See create_token for arg details."""
+    """Create a long-lived refresh token.
+
+    Wraps ``create_token`` with a 7-day default expiry and injects
+    ``{"type": "refresh"}`` into the payload so callers can distinguish
+    refresh tokens from access tokens after decoding.
+
+    Args:
+        subject: Value of the ``sub`` claim, typically a user ID.
+        secret: Signing secret or private key. See ``create_token``.
+        expires_in: Token lifetime. Defaults to 7 days.
+        algorithm: Signing algorithm. Defaults to ``"HS256"``.
+        issuer: Optional ``iss`` claim value.
+        audience: Optional ``aud`` claim value.
+        extra_claims: Additional payload claims. The ``type`` key is
+            reserved and will be overwritten.
+
+    Returns:
+        Encoded JWT string.
+    """
     claims = dict(extra_claims or {})
     claims["type"] = "refresh"
     return create_token(
@@ -121,30 +172,46 @@ def verify_token(
     issuer: Optional[str] = None,
     audience: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Verify and decode a JWT, raising fastjwt_kit exceptions on failure.
+    """Verify and decode a JWT, raising typed exceptions on failure.
+
+    Validates the signature, expiry, and optionally the issuer and audience.
+    All PyJWT exceptions are translated into ``fastjwt_kit`` exceptions so
+    callers never need to import from ``jwt`` directly.
 
     Args:
-        token: The encoded JWT string.
-        secret: Signing secret (or public key for RS256/ES256).
-        algorithm: Expected signing algorithm.
-        issuer: If set, the token's "iss" claim must match this exactly.
-        audience: If set, the token's "aud" claim must match this exactly.
+        token: The encoded JWT string to verify.
+        secret: Signing secret for HS256, or the public key object/PEM bytes
+            for asymmetric algorithms such as RS256 or ES256.
+        algorithm: Expected signing algorithm. Must match the algorithm used
+            when the token was created. Defaults to ``"HS256"``. Passing a
+            mismatched algorithm raises ``InvalidTokenError``.
+        issuer: If provided, the token's ``iss`` claim must be present and
+            match this value exactly. A missing ``iss`` claim also raises
+            ``InvalidClaimsError``.
+        audience: If provided, the token's ``aud`` claim must be present and
+            match this value exactly. If omitted, audience verification is
+            skipped entirely.
 
     Returns:
-        The decoded claims dict.
+        Decoded claims as a ``dict[str, Any]``.
 
     Raises:
-        TokenExpiredError: if the token's exp claim has passed.
-        InvalidClaimsError: if iss/aud don't match what was expected.
-        InvalidTokenError: for any other malformed/invalid token.
+        TokenExpiredError: The token's ``exp`` claim has passed.
+        InvalidClaimsError: The ``iss`` or ``aud`` claim is missing or does
+            not match the expected value.
+        InvalidTokenError: The token is malformed, the signature is invalid,
+            or the algorithm does not match.
     """
     try:
-        options = {}
+        options: dict[str, Any] = {}
         kwargs: dict[str, Any] = {}
         if audience is not None:
             kwargs["audience"] = audience
         else:
             options["verify_aud"] = False
+
+        if issuer is not None:
+            kwargs["issuer"] = issuer
 
         claims = jwt.decode(
             token,
@@ -155,14 +222,9 @@ def verify_token(
         )
     except jwt.ExpiredSignatureError as exc:
         raise TokenExpiredError("Token has expired") from exc
-    except jwt.InvalidAudienceError as exc:
-        raise InvalidClaimsError("Token audience does not match") from exc
-    except jwt.InvalidIssuerError as exc:
-        raise InvalidClaimsError("Token issuer does not match") from exc
+    except (jwt.InvalidAudienceError, jwt.InvalidIssuerError, jwt.MissingRequiredClaimError) as exc:
+        raise InvalidClaimsError(str(exc)) from exc
     except jwt.PyJWTError as exc:
         raise InvalidTokenError(f"Invalid token: {exc}") from exc
-
-    if issuer is not None and claims.get("iss") != issuer:
-        raise InvalidClaimsError("Token issuer does not match")
 
     return claims

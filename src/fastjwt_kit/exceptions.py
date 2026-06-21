@@ -18,4 +18,4 @@ class InvalidTokenError(TokenError):
 
 
 class InvalidClaimsError(TokenError):
-    """Raised when required claims (iss, aud, sub, etc.) are missing or wrong."""
+    """Raised when required claims (iss, aud, sub) are missing or do not match expected values."""
